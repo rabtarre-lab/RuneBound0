@@ -4,6 +4,7 @@ import io.papermc.paper.chat.ChatRenderer;
 import io.papermc.paper.event.player.AsyncChatEvent;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -124,13 +125,33 @@ public class SettingsPlugin extends JavaPlugin implements Listener, CommandExecu
         return true;
     }
 
+    private static final String[][] LEGACY_TO_MINI = {
+            {"0", "<black>"}, {"1", "<dark_blue>"}, {"2", "<dark_green>"}, {"3", "<dark_aqua>"},
+            {"4", "<dark_red>"}, {"5", "<dark_purple>"}, {"6", "<gold>"}, {"7", "<gray>"},
+            {"8", "<dark_gray>"}, {"9", "<blue>"}, {"a", "<green>"}, {"b", "<aqua>"},
+            {"c", "<red>"}, {"d", "<light_purple>"}, {"e", "<yellow>"}, {"f", "<white>"},
+            {"k", "<obfuscated>"}, {"l", "<bold>"}, {"m", "<strikethrough>"}, {"n", "<underlined>"},
+            {"o", "<italic>"}, {"r", "<reset>"}};
+
+    /** Префикс может быть в формате &c, &#RRGGBB или MiniMessage (<gradient:...>), понимаем все. */
+    private Component parsePrefix(String raw) {
+        if (raw.contains("<") && raw.contains(">")) {
+            String m = raw.replaceAll("(?i)&#([0-9a-f]{6})", "<#$1>");
+            for (String[] pair : LEGACY_TO_MINI) {
+                m = m.replace("&" + pair[0], pair[1]).replace("&" + pair[0].toUpperCase(), pair[1]);
+            }
+            return MiniMessage.miniMessage().deserialize(m);
+        }
+        return PREFIX_SER.deserialize(raw);
+    }
+
     /** Префикс (привилегия) из LuckPerms с пробелом на конце, либо null. */
     private Component lpPrefix(Player p) {
         if (!lp) return null;
         try {
             String raw = LpHook.prefix(p);
             if (raw == null || raw.isBlank()) return null;
-            Component c = PREFIX_SER.deserialize(raw);
+            Component c = parsePrefix(raw);
             if (!PlainTextComponentSerializer.plainText().serialize(c).endsWith(" ")) c = c.append(Component.space());
             return c;
         } catch (Throwable t) {
