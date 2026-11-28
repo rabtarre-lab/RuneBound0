@@ -3,6 +3,8 @@ package me.settings;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.inventory.Book;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.title.Title;
@@ -33,8 +35,8 @@ import java.util.*;
 
 /**
  * Правила: книга при входе (игрок заморожен, пока не прочитает) и по команде /rules.
- * Сервер не видит, как игрок листает книгу, поэтому время на чтение считается по таймеру,
- * а когда оно выходит, книга закрывается сама и игрок освобождается.
+ * Сервер не видит, как игрок листает книгу, поэтому на последней странице есть кнопка
+ * «Я прочитал(а)»: нажал, и книга закрывается, а игрок освобождается.
  */
 public class RulesManager implements Listener, CommandExecutor {
 
@@ -52,6 +54,7 @@ public class RulesManager implements Listener, CommandExecutor {
     private final Set<UUID> frozen = new HashSet<>();
     private final Map<UUID, BukkitTask> tasks = new HashMap<>();
     private final Map<UUID, BossBar> bars = new HashMap<>();
+    private final Map<UUID, Long> started = new HashMap<>();
     private final List<Section> sections = new ArrayList<>();
     private List<String> welcome = List.of();
     private List<String> outro = List.of();
@@ -135,6 +138,7 @@ public class RulesManager implements Listener, CommandExecutor {
             return c.append(black("Ограничений на чужое нет. Но правила 2 и 3 действуют всегда."));
         }
         QData d = qm.data(p.getUniqueId());
+        if (d.unlockedBreak && d.unlockedOpen) return c.append(black("Доступ к чужому у тебя уже открыт. Помни про правила 2 и 3."));
         c = c.append(black("Ломать и открывать чужое можно после заданий:")).append(nl());
         c = c.append(mark(d.accStone >= a.stone())).append(black(" Добудь " + a.stone() + " камня")).append(nl());
         c = c.append(mark(d.accWood >= a.wood())).append(black(" Добудь " + a.wood() + " дерева")).append(nl());
@@ -147,23 +151,33 @@ public class RulesManager implements Listener, CommandExecutor {
         return c;
     }
 
-    private Component outroPage() {
+    private Component acceptButton(boolean inBook) {
+        return Component.text("[ ✔ Я прочитал(а) ]", inBook ? NamedTextColor.DARK_GREEN : NamedTextColor.GREEN)
+                .clickEvent(ClickEvent.runCommand("/rules accept"))
+                .hoverEvent(HoverEvent.showText(Component.text("Нажми, чтобы продолжить игру")));
+    }
+
+    private Component outroPage(boolean button) {
         Component c = head("★ Готово").append(nl()).append(nl());
         for (String line : outro) c = c.append(black(line)).append(nl()).append(nl());
+        if (button) c = c.append(acceptButton(true));
         return c;
     }
 
-    private List<Component> pages(Player p) {
+    private List<Component> pages(Player p, boolean button) {
         List<Component> pages = new ArrayList<>();
         pages.add(cover());
         for (Section s : sections) pages.addAll(sectionPages(s));
         pages.add(accessPage(p));
-        pages.add(outroPage());
+        pages.add(outroPage(button));
         return pages;
     }
 
-    public void openBook(Player p) {
-        p.openBook(Book.book(Component.text(bookTitle), Component.text(author), pages(p)));
+    /** Обычное открытие по /rules: закрыть можно когда угодно. */
+    public void openBook(Player p) { openBook(p, false); }
+
+    private void openBook(Player p, boolean button) {
+        p.openBook(Book.book(Component.text(bookTitle), Component.text(author), pages(p, button)));
     }
 
     // ===================================================================
@@ -174,32 +188,56 @@ public class RulesManager implements Listener, CommandExecutor {
         if (!c.getBoolean("rules.enabled", true)) return;
         UUID id = p.getUniqueId();
         QData d = qm.data(id);
-        if (d.rulesAccepted && !c.getBoolean("rules.show-every-join", true)) return;
+        if (d.rulesAccepted && !c.getBoolean("rules.show-every-join", false)) return;
 
         cleanup(id);
         frozen.add(id);
-
-        int perPage = Math.max(1, c.getInt("rules.seconds-per-page", 3));
-        int secs = Math.max(15, Math.min(240, pages(p).size() * perPage));
+        started.put(id, System.currentTimeMillis());
+        int minSec = Math.max(0, c.getInt("rules.min-seconds", 6));
+        int maxSec = Math.max(30, c.getInt("rules.max-seconds", 300));
 
         BossBar bar = BossBar.bossBar(Gui.legacy("§eПрочитай правила"), 1f, BossBar.Color.YELLOW, BossBar.Overlay.PROGRESS);
         p.showBossBar(bar);
         bars.put(id, bar);
-        Gui.msg(p, "§7Прочитай правила. Пока идёт чтение, двигаться нельзя.");
+        Gui.msg(p, "§7Прочитай правила и нажми §a«Я прочитал(а)»§7 на последней странице. Пока этого не сделано, двигаться нельзя.");
+        p.sendMessage(Component.empty().append(Gui.legacy("§8» "))
+                .append(acceptButton(false))
+                .append(Gui.legacy(" §8или команда §f/rules accept")));
 
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            if (p.isOnline() && frozen.contains(id)) openBook(p);
+            if (p.isOnline() && frozen.contains(id)) openBook(p, true);
         }, 30L);
 
-        int[] left = {secs};
         BukkitTask t = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             if (!p.isOnline()) { cleanup(id); return; }
-            left[0]--;
-            bar.progress(Math.max(0f, Math.min(1f, left[0] / (float) secs)));
-            bar.name(Gui.legacy("§eПрочитай правила §8» §f" + Math.max(0, left[0]) + " с §7— листай страницы"));
-            if (left[0] <= 0) finish(p);
+            long el = (System.currentTimeMillis() - started.getOrDefault(id, System.currentTimeMillis())) / 1000;
+            if (el >= maxSec) { finish(p); return; } // страховка: чтобы никто не завис навсегда
+            if (el < minSec) {
+                bar.name(Gui.legacy("§eЧитай правила §8» §7подожди ещё " + (minSec - el) + " с"));
+                bar.progress(Math.max(0f, Math.min(1f, el / (float) Math.max(1, minSec))));
+            } else {
+                bar.name(Gui.legacy("§aДолистай до конца и нажми «Я прочитал(а)»"));
+                bar.progress(1f);
+            }
         }, 50L, 20L);
         tasks.put(id, t);
+    }
+
+    private void accept(Player p) {
+        UUID id = p.getUniqueId();
+        if (!frozen.contains(id)) {
+            Gui.msg(p, "§7Ты уже принял правила. Перечитать: §f/rules");
+            return;
+        }
+        int minSec = Math.max(0, plugin.getConfig().getInt("rules.min-seconds", 6));
+        long el = (System.currentTimeMillis() - started.getOrDefault(id, 0L)) / 1000;
+        if (el < minSec) {
+            Gui.sound(p, Sound.ENTITY_VILLAGER_NO, 1f);
+            Gui.msg(p, "§cПодожди ещё §f" + (minSec - el) + " с §c— прочитай правила внимательно.");
+            Bukkit.getScheduler().runTaskLater(plugin, () -> { if (p.isOnline() && frozen.contains(id)) openBook(p, true); }, 5L);
+            return;
+        }
+        finish(p);
     }
 
     private void finish(Player p) {
@@ -210,7 +248,7 @@ public class RulesManager implements Listener, CommandExecutor {
         d.rulesAccepted = true;
         qm.markDirty();
         Gui.sound(p, Sound.ENTITY_PLAYER_LEVELUP, 1.2f);
-        p.showTitle(Title.title(Gui.neon("Правила прочитаны"), Gui.legacy("§fПриятной игры!"),
+        p.showTitle(Title.title(Gui.neon("Правила приняты"), Gui.legacy("§fПриятной игры!"),
                 Title.Times.times(Duration.ofMillis(400), Duration.ofMillis(2000), Duration.ofMillis(600))));
         if (qm.access.enabled() && !(d.unlockedBreak && d.unlockedOpen)) qm.access.sendStatus(p, 0);
     }
@@ -222,6 +260,7 @@ public class RulesManager implements Listener, CommandExecutor {
         Player p = Bukkit.getPlayer(id);
         if (p != null && b != null) p.hideBossBar(b);
         frozen.remove(id);
+        started.remove(id);
     }
 
     public void onQuit(Player p) { cleanup(p.getUniqueId()); }
@@ -272,6 +311,10 @@ public class RulesManager implements Listener, CommandExecutor {
         if (!(s instanceof Player p)) { s.sendMessage("Только для игроков."); return true; }
         if (c.getName().equalsIgnoreCase("access")) {
             qm.access.sendStatus(p, 0);
+            return true;
+        }
+        if (a.length > 0 && a[0].equalsIgnoreCase("accept")) {
+            accept(p);
             return true;
         }
         Gui.sound(p, Sound.ITEM_BOOK_PAGE_TURN, 1f);

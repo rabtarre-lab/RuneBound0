@@ -4,6 +4,9 @@ import io.papermc.paper.chat.ChatRenderer;
 import io.papermc.paper.event.player.AsyncChatEvent;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextColor;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -55,12 +58,18 @@ public class SettingsPlugin extends JavaPlugin implements Listener, CommandExecu
     private QuestManager quests;
     private QuestMenus menus;
     private RulesManager rules;
+    private boolean lp;
+    private final Map<UUID, Component> lastTab = new HashMap<>();
+    private static final LegacyComponentSerializer PREFIX_SER =
+            LegacyComponentSerializer.builder().character('&').hexColors().build();
 
     // ================= запуск =================
     @Override
     public void onEnable() {
         saveDefaultConfig();
         Gui.prefix = getConfig().getString("prefix", "Settings");
+        lp = Bukkit.getPluginManager().isPluginEnabled("LuckPerms");
+        getLogger().info(lp ? "LuckPerms найден: префиксы в чате и табе включены" : "LuckPerms не найден: префиксы не используются");
 
         getCommand("settings").setExecutor(this);
         Bukkit.getPluginManager().registerEvents(this, this);
@@ -96,7 +105,7 @@ public class SettingsPlugin extends JavaPlugin implements Listener, CommandExecu
         // обновление пинга в табе
         Bukkit.getScheduler().runTaskTimer(this, () -> {
             for (Player p : Bukkit.getOnlinePlayers())
-                if (pingShown.contains(p.getUniqueId())) updatePing(p);
+                updateTab(p);
         }, 40L, 40L);
     }
 
@@ -115,8 +124,42 @@ public class SettingsPlugin extends JavaPlugin implements Listener, CommandExecu
         return true;
     }
 
-    private void updatePing(Player p) {
-        p.playerListName(Gui.LEGACY.deserialize(p.getName() + " §7" + p.getPing() + "ms"));
+    /** Префикс (привилегия) из LuckPerms с пробелом на конце, либо null. */
+    private Component lpPrefix(Player p) {
+        if (!lp) return null;
+        try {
+            String raw = LpHook.prefix(p);
+            if (raw == null || raw.isBlank()) return null;
+            Component c = PREFIX_SER.deserialize(raw);
+            if (!PlainTextComponentSerializer.plainText().serialize(c).endsWith(" ")) c = c.append(Component.space());
+            return c;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private TextColor nickTextColor(QData d) {
+        if (d.nickColor == null || d.nickColor.isEmpty()) return null;
+        return NamedTextColor.NAMES.value(d.nickColor.toLowerCase());
+    }
+
+    /** Таб: [префикс] ник (+ пинг). */
+    private void updateTab(Player p) {
+        UUID id = p.getUniqueId();
+        boolean ping = pingShown.contains(id);
+        Component pre = lpPrefix(p);
+        Component c = null;
+        if (pre != null || ping) {
+            c = Component.empty();
+            if (pre != null) c = c.append(pre);
+            TextColor col = nickTextColor(quests.data(id));
+            Component name = Component.text(p.getName());
+            c = c.append(col != null ? name.color(col) : name);
+            if (ping) c = c.append(Gui.LEGACY.deserialize(" §7" + p.getPing() + "ms"));
+        }
+        if (Objects.equals(lastTab.get(id), c)) return;
+        if (c == null) { lastTab.remove(id); p.playerListName(null); }
+        else { lastTab.put(id, c); p.playerListName(c); }
     }
 
     private boolean canHeight(Player p) {
@@ -233,8 +276,7 @@ public class SettingsPlugin extends JavaPlugin implements Listener, CommandExecu
                 case 12 -> toggle(noRide, id);
                 case 13 -> {
                     toggle(pingShown, id);
-                    if (pingShown.contains(id)) updatePing(p);
-                    else p.playerListName(null);
+                    updateTab(p);
                 }
                 case 14 -> toggle(pvpOff, id);
                 case 15 -> {
@@ -348,8 +390,9 @@ public class SettingsPlugin extends JavaPlugin implements Listener, CommandExecu
         // убираем стандартное «игрок зашёл в игру»
         if (getConfig().getBoolean("join.hide-join-message", true)) e.joinMessage(null);
 
+        quests.onJoin(p); // первым делом: определяет, новый это игрок или старый
         applyNick(p);
-        if (pingShown.contains(p.getUniqueId())) updatePing(p);
+        updateTab(p);
         Double h = heights.get(p.getUniqueId());
         AttributeInstance at = scale(p);
         if (h != null && at != null) {
@@ -357,8 +400,6 @@ public class SettingsPlugin extends JavaPlugin implements Listener, CommandExecu
             else { at.setBaseValue(1.0); heights.remove(p.getUniqueId()); }
         }
 
-        quests.onJoin(p);
-        applyNick(p);
         rules.startForced(p);
         Bukkit.getScheduler().runTaskLater(this, () -> { if (p.isOnline()) quests.welcome(p); }, 40L);
     }
@@ -369,17 +410,25 @@ public class SettingsPlugin extends JavaPlugin implements Listener, CommandExecu
         awaitingHeight.remove(e.getPlayer().getUniqueId());
         quests.onQuit(e.getPlayer());
         rules.onQuit(e.getPlayer());
+        lastTab.remove(e.getPlayer().getUniqueId());
     }
 
-    // ================= титул в чате (косметика) =================
+    // ================= чат: [префикс LuckPerms] [титул] ник » сообщение =================
     @EventHandler(priority = EventPriority.HIGH)
-    public void onChatTitle(AsyncChatEvent e) {
-        QData d = quests.data(e.getPlayer().getUniqueId());
-        if (d.title == null || d.title.isEmpty()) return;
-        Component prefix = Gui.LEGACY.deserialize(d.title);
-        e.renderer((source, name, message, viewer) -> Component.empty()
-                .append(prefix).append(Component.space()).append(name)
-                .append(Component.text(" » ", NamedTextColor.GRAY)).append(message));
+    public void onChatFormat(AsyncChatEvent e) {
+        if (!getConfig().getBoolean("chat.enabled", true)) return;
+        Player p = e.getPlayer();
+        QData d = quests.data(p.getUniqueId());
+        final Component pre = lpPrefix(p);
+        final Component title = (d.title == null || d.title.isEmpty()) ? null : Gui.LEGACY.deserialize(d.title);
+        final TextColor col = nickTextColor(d);
+        e.renderer((source, name, message, viewer) -> {
+            Component out = Component.empty();
+            if (pre != null) out = out.append(pre);
+            if (title != null) out = out.append(title).append(Component.space());
+            out = out.append(col != null ? name.color(col) : name);
+            return out.append(Component.text(" » ", NamedTextColor.GRAY)).append(message);
+        });
     }
 
     // ================= посадка на игрока =================
@@ -408,8 +457,10 @@ public class SettingsPlugin extends JavaPlugin implements Listener, CommandExecu
         // драться можно только после N минут игры (и новичков бить нельзя)
         int need = getConfig().getInt("pvp.min-minutes", 10);
         if (need > 0 && !damager.hasPermission("settings.bypass")) {
-            long mine = quests.data(damager.getUniqueId()).playMinutes;
-            long theirs = quests.data(victim.getUniqueId()).playMinutes;
+            QData dd = quests.data(damager.getUniqueId());
+            QData vd = quests.data(victim.getUniqueId());
+            long mine = dd.veteran ? need : dd.playMinutes;
+            long theirs = vd.veteran ? need : vd.playMinutes;
             if (mine < need) {
                 e.setCancelled(true);
                 damager.sendActionBar(Component.text("Драться можно после " + need + " мин игры. У тебя: " + mine + "/" + need, NamedTextColor.RED));

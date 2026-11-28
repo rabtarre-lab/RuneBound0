@@ -155,6 +155,15 @@ public class Access {
         QData d = qm.data(p.getUniqueId());
         String what = mode == 2 ? "открывать чужое" : mode == 1 ? "ломать чужое" : "ломать и открывать чужое";
 
+        if (mode == 0 && d.unlockedBreak && d.unlockedOpen) {
+            p.sendMessage(Component.empty());
+            p.sendMessage(Gui.neon("━━━━━━━━ ✦ Доступ к чужому ✦ ━━━━━━━━"));
+            p.sendMessage(Gui.legacy(" §a✔ §fДоступ открыт: можно ломать и открывать чужое"));
+            p.sendMessage(Gui.legacy("§8Помни: без разрешения владельца это запрещено правилами (§f/rules§8)."));
+            p.sendMessage(Gui.neon("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"));
+            return;
+        }
+
         p.sendMessage(Component.empty());
         p.sendMessage(Gui.neon("━━━━━━━━ ✦ Доступ к чужому ✦ ━━━━━━━━"));
         p.sendMessage(Gui.legacy("§7Чтобы §f" + what + "§7, выполни задания новичка:"));

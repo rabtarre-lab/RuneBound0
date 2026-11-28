@@ -49,7 +49,7 @@ public class QuestManager {
     public static final int[] RANK_PCT = {0, 2, 4, 6, 8, 10, 15, 20};
 
     private final SettingsPlugin plugin;
-    private final Map<UUID, QData> data = new HashMap<>();
+    private final Map<UUID, QData> data = new java.util.concurrent.ConcurrentHashMap<>();
 
     public final List<Quest> dailyPool = new ArrayList<>();
     public final List<Quest> weeklyPool = new ArrayList<>();
@@ -522,8 +522,17 @@ public class QuestManager {
     // ===================== вход / выход =====================
     public void onJoin(Player p) {
         UUID id = p.getUniqueId();
+        boolean fresh = !data.containsKey(id);
         QData d = data(id);
         d.name = p.getName();
+        // игрок уже играл на сервере до установки плагина: правила и ограничения для него не нужны
+        if (fresh && p.hasPlayedBefore() && plugin.getConfig().getBoolean("existing-players-exempt", true)) {
+            d.veteran = true;
+            d.rulesAccepted = true;
+            d.unlockedBreak = true;
+            d.unlockedOpen = true;
+            d.accNether = true;
+        }
         ensure(id, d);
         lastWalk.put(id, walkCm(p));
         dirty = true;
@@ -581,6 +590,7 @@ public class QuestManager {
             d.title = s.getString("title", "");
             d.killFx = s.getString("kill-fx", "");
             d.rulesAccepted = s.getBoolean("rules-accepted");
+            d.veteran = s.getBoolean("veteran");
             d.unlockedBreak = s.getBoolean("unlocked-break");
             d.unlockedOpen = s.getBoolean("unlocked-open");
             d.accNether = s.getBoolean("acc-nether");
@@ -620,6 +630,7 @@ public class QuestManager {
             y.set(b + ".title", d.title);
             y.set(b + ".kill-fx", d.killFx);
             y.set(b + ".rules-accepted", d.rulesAccepted);
+            y.set(b + ".veteran", d.veteran);
             y.set(b + ".unlocked-break", d.unlockedBreak);
             y.set(b + ".unlocked-open", d.unlockedOpen);
             y.set(b + ".acc-nether", d.accNether);

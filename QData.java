@@ -19,7 +19,7 @@ public class QData {
     public String trail = "", nickColor = "", title = "", killFx = "";
 
     // правила и доступ к чужому
-    public boolean rulesAccepted, unlockedBreak, unlockedOpen, accNether;
+    public boolean rulesAccepted, unlockedBreak, unlockedOpen, accNether, veteran;
     public int accStone, accWood, accIron;
     public long playMinutes;
 

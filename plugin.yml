@@ -2,6 +2,7 @@ name: Settings
 main: me.settings.SettingsPlugin
 version: 2.1
 api-version: '1.21'
+softdepend: [LuckPerms]
 commands:
   settings:
     description: Меню настроек
